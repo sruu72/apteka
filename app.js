@@ -2,6 +2,7 @@
   "use strict";
 
   const STORAGE_KEY = "grafik_apteki_v1";
+  const API_URL = "/api/state";
   const MAX_HISTORY = 30;
 
   const ROLE_LABELS = {
@@ -259,26 +260,56 @@
     return s;
   }
 
-  function loadState() {
+  function normalizeState(parsed) {
+    if (parsed && Array.isArray(parsed.employees) && parsed.shifts && parsed.settings) {
+      // Ensure all default shift keys exist
+      const mergedShifts = clone(DEFAULT_SHIFTS);
+      Object.keys(parsed.shifts).forEach((k) => {
+        if (mergedShifts[k]) mergedShifts[k] = { ...mergedShifts[k], ...parsed.shifts[k] };
+      });
+      return {
+        year: typeof parsed.year === "number" ? parsed.year : new Date().getFullYear(),
+        month: typeof parsed.month === "number" ? parsed.month : new Date().getMonth(),
+        employees: parsed.employees,
+        shifts: mergedShifts,
+        settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+        schedules: parsed.schedules || {},
+      };
+    }
+    return null;
+  }
+
+  async function loadState() {
+    try {
+      const res = await fetch(API_URL, { cache: "no-store" });
+      if (res.ok) {
+        const parsed = await res.json();
+        const normalized = normalizeState(parsed);
+        if (normalized) return normalized;
+        // Database is empty: try migrating existing localStorage state if present
+        const localRaw = localStorage.getItem(STORAGE_KEY);
+        if (localRaw) {
+          const migrated = normalizeState(JSON.parse(localRaw));
+          if (migrated) {
+            state = migrated;
+            saveState();
+            return migrated;
+          }
+        }
+        const fresh = createFreshState();
+        state = fresh;
+        seedDemoSchedule(fresh.year, fresh.month);
+        saveState();
+        return fresh;
+      }
+    } catch (err) {
+      console.warn("Nie udało się połączyć z SQLite API, używam localStorage:", err);
+    }
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.employees) && parsed.shifts && parsed.settings) {
-          // Ensure all default shift keys exist
-          const mergedShifts = clone(DEFAULT_SHIFTS);
-          Object.keys(parsed.shifts).forEach((k) => {
-            if (mergedShifts[k]) mergedShifts[k] = { ...mergedShifts[k], ...parsed.shifts[k] };
-          });
-          return {
-            year: typeof parsed.year === "number" ? parsed.year : new Date().getFullYear(),
-            month: typeof parsed.month === "number" ? parsed.month : new Date().getMonth(),
-            employees: parsed.employees,
-            shifts: mergedShifts,
-            settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
-            schedules: parsed.schedules || {},
-          };
-        }
+        const normalized = normalizeState(JSON.parse(raw));
+        if (normalized) return normalized;
       }
     } catch (err) {
       console.warn("Nie udało się wczytać zapisanych danych:", err);
@@ -292,11 +323,20 @@
   }
 
   function saveState() {
+    const payload = JSON.stringify(state);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, payload);
     } catch (err) {
-      console.warn("Nie udało się zapisać danych:", err);
+      console.warn("Nie udało się zapisać danych lokalnie:", err);
     }
+    fetch(API_URL, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch((err) => {
+      console.warn("Nie udało się zapisać danych w SQLite:", err);
+    });
   }
 
   function pushHistory() {
@@ -1434,8 +1474,11 @@
   }
 
   // ---------- Init ----------
-  state = loadState();
-  bindEvents();
-  updateUndoButton();
-  renderAll();
+  async function init() {
+    state = await loadState();
+    bindEvents();
+    updateUndoButton();
+    renderAll();
+  }
+  init();
 })();
