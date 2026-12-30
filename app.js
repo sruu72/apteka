@@ -418,6 +418,60 @@
     return count;
   }
 
+  async function optimizeWithORTools(year, month) {
+    const emps = state.employees;
+    if (emps.length === 0) {
+      showToast("Dodaj najpierw pracowników do zespołu.", "error");
+      return;
+    }
+
+    const totalDays = daysInMonth(year, month);
+    const workdays = getMonthlyWorkdays(year, month);
+    const baseNorm = workdays * 8;
+    const mk = monthKey(year, month);
+    const existingSchedule = state.schedules[mk] || {};
+
+    const days = [];
+    for (let d = 1; d <= totalDays; d++) {
+      const info = getDayInfo(year, month, d);
+      days.push({ day: info.day, dow: info.dow, isOpen: info.isOpen });
+    }
+
+    const btn = $("autoFillBtn");
+    const prevDisabled = btn.disabled;
+    btn.disabled = true;
+
+    try {
+      const res = await fetch("/api/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employees: emps,
+          shifts: state.shifts,
+          settings: state.settings,
+          days,
+          existingSchedule,
+          baseNorm,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Błąd serwera (${res.status})`);
+      }
+      state.schedules[mk] = data.schedule || {};
+      saveState();
+      renderAll();
+      const label = data.status === "OPTIMAL" ? "optymalny" : "dopuszczalny";
+      showToast(`Wygenerowano grafik (OR-Tools, wynik ${label})`);
+    } catch (err) {
+      console.warn("OR-Tools niedostępny, używam lokalnego generatora:", err);
+      showToast(`${err.message} — użyto lokalnego generatora.`, "error");
+      runAutoScheduler(year, month, { silent: true });
+    } finally {
+      btn.disabled = prevDisabled;
+    }
+  }
+
   function runAutoScheduler(year, month, opts = {}) {
     const totalDays = daysInMonth(year, month);
     const workdays = getMonthlyWorkdays(year, month);
@@ -1314,7 +1368,7 @@
 
     $("autoFillBtn").addEventListener("click", () => {
       pushHistory();
-      runAutoScheduler(state.year, state.month);
+      optimizeWithORTools(state.year, state.month);
     });
 
     $("teamBtn").addEventListener("click", openTeamModal);

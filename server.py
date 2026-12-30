@@ -10,6 +10,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "apteka.db"
 API_PATH = "/api/state"
+OPTIMIZE_PATH = "/api/optimize"
 
 
 def init_db() -> None:
@@ -87,6 +88,36 @@ class AptekaHandler(SimpleHTTPRequestHandler):
         write_state(json.dumps(parsed, ensure_ascii=False))
         self._send_json(200, json.dumps({"ok": True}))
 
+    def _handle_optimize(self) -> None:
+        length_header = self.headers.get("Content-Length")
+        if not length_header:
+            self._send_json(400, json.dumps({"error": "Missing Content-Length"}))
+            return
+        try:
+            length = int(length_header)
+            body = self.rfile.read(length).decode("utf-8")
+            parsed = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, json.dumps({"error": "Invalid JSON"}))
+            return
+
+        if not isinstance(parsed, dict):
+            self._send_json(400, json.dumps({"error": "Payload must be a JSON object"}))
+            return
+
+        try:
+            from optimizer import optimize_schedule
+
+            result = optimize_schedule(parsed)
+        except RuntimeError as exc:
+            self._send_json(503, json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return
+        except Exception as exc:
+            self._send_json(500, json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return
+
+        self._send_json(200, json.dumps(result, ensure_ascii=False))
+
     def do_PUT(self) -> None:
         if self.path.split("?", 1)[0] == API_PATH:
             self._handle_save()
@@ -94,8 +125,12 @@ class AptekaHandler(SimpleHTTPRequestHandler):
         self._send_json(404, json.dumps({"error": "Not found"}))
 
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0] == API_PATH:
+        path = self.path.split("?", 1)[0]
+        if path == API_PATH:
             self._handle_save()
+            return
+        if path == OPTIMIZE_PATH:
+            self._handle_optimize()
             return
         self._send_json(404, json.dumps({"error": "Not found"}))
 
