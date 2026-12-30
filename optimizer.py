@@ -262,20 +262,29 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                 if v_other is not None:
                     objective_terms.append(v_other * 25)
 
-    # Soft fairness for Saturday shifts
-    sat_days = [d for d in day_nums if day_info_by_num[d].get("isOpen") and int(day_info_by_num[d].get("dow", 1)) == 6]
-    if sat_days and len(employees) > 1:
-        sat_counts = []
-        for e_idx in range(len(employees)):
-            sat_vars = [x[(e_idx, d, "S")] for d in sat_days if (e_idx, d, "S") in x]
-            c_var = model.NewIntVar(0, len(sat_days), f"sat_{e_idx}")
-            model.Add(c_var == sum(sat_vars))
-            sat_counts.append(c_var)
-        max_sat = model.NewIntVar(0, len(sat_days), "max_sat")
-        min_sat = model.NewIntVar(0, len(sat_days), "min_sat")
-        model.AddMaxEquality(max_sat, sat_counts)
-        model.AddMinEquality(min_sat, sat_counts)
-        objective_terms.append((max_sat - min_sat) * 80)
+    # Soft fairness: evenly distribute morning (R), afternoon (P), Saturday (S), etc. across employees
+    if len(employees) > 1:
+        shift_fairness_weights = {
+            "R": 60,
+            "P": 60,
+            "S": 100,
+        }
+        for s in all_work_codes:
+            s_days = [d for d in day_nums if any((e_idx, d, s) in x for e_idx in range(len(employees)))]
+            if not s_days:
+                continue
+            counts = []
+            for e_idx in range(len(employees)):
+                s_vars = [x[(e_idx, d, s)] for d in s_days if (e_idx, d, s) in x]
+                c_var = model.NewIntVar(0, len(s_days), f"cnt_{s}_{e_idx}")
+                model.Add(c_var == sum(s_vars))
+                counts.append(c_var)
+            max_c = model.NewIntVar(0, len(s_days), f"max_{s}")
+            min_c = model.NewIntVar(0, len(s_days), f"min_{s}")
+            model.AddMaxEquality(max_c, counts)
+            model.AddMinEquality(min_c, counts)
+            weight = shift_fairness_weights.get(s, 60)
+            objective_terms.append((max_c - min_c) * weight)
 
     model.Minimize(sum(objective_terms))
 
