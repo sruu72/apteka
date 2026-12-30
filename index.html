@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grafik Apteki — Planowanie zmian</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Górny pasek nagłówka -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </div>
+        <div>
+          <h1>Grafik Apteki</h1>
+          <p class="subtitle">Planowanie zmian, obsady magistrów i norm czasu pracy</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions no-print">
+        <div class="month-nav" aria-label="Wybór miesiąca">
+          <button id="prevMonthBtn" class="btn btn-icon" title="Poprzedni miesiąc" aria-label="Poprzedni miesiąc">‹</button>
+          <span id="currentMonthLabel" class="month-label"></span>
+          <button id="nextMonthBtn" class="btn btn-icon" title="Następny miesiąc" aria-label="Następny miesiąc">›</button>
+          <button id="todayMonthBtn" class="btn btn-ghost btn-sm" title="Przejdź do bieżącego miesiąca">Dziś</button>
+        </div>
+
+        <button id="undoBtn" class="btn btn-ghost" title="Cofnij ostatnią zmianę (Ctrl+Z)" disabled>↶ Cofnij</button>
+        <button id="teamBtn" class="btn btn-secondary">Zespół</button>
+        <button id="settingsBtn" class="btn btn-secondary">Ustawienia</button>
+        <div class="dropdown">
+          <button id="exportMenuBtn" class="btn btn-secondary">Eksport / Plik ▾</button>
+          <div id="exportDropdown" class="dropdown-menu hidden">
+            <button id="exportCsvBtn" class="dropdown-item">Eksportuj grafik do CSV (Excel)</button>
+            <button id="exportJsonBtn" class="dropdown-item">Pobierz kopię zapasową (JSON)</button>
+            <button id="importJsonBtn" class="dropdown-item">Wczytaj kopię zapasową (JSON)</button>
+            <hr class="dropdown-sep" />
+            <button id="printBtn" class="dropdown-item">Drukuj grafik (A4 poziomo)</button>
+            <hr class="dropdown-sep" />
+            <button id="clearMonthBtn" class="dropdown-item danger">Wyczyść bieżący miesiąc</button>
+            <button id="resetDemoBtn" class="dropdown-item">Przywróć dane przykładowe</button>
+          </div>
+        </div>
+        <button id="autoFillBtn" class="btn btn-primary">✦ Auto-grafik</button>
+        <input id="importFileInput" type="file" accept="application/json" class="hidden" />
+      </div>
+    </header>
+
+    <!-- Podsumowanie KPI -->
+    <section class="kpi-row" aria-label="Podsumowanie miesiąca">
+      <div class="kpi-card">
+        <span class="kpi-label">Norma czasu pracy (1 etat)</span>
+        <strong id="kpiNorm" class="kpi-value">0 h</strong>
+        <span id="kpiWorkdays" class="kpi-hint">0 dni roboczych</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Zaplanowane godziny</span>
+        <strong id="kpiPlannedHours" class="kpi-value">0 h</strong>
+        <span id="kpiPlannedTarget" class="kpi-hint">cel: 0 h</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Obsada magistrów</span>
+        <strong id="kpiPharmacistCoverage" class="kpi-value">0 / 0</strong>
+        <span class="kpi-hint">dni otwarcia z magistrem</span>
+      </div>
+      <div class="kpi-card" id="kpiConflictsCard">
+        <span class="kpi-label">Alerty i konflikty</span>
+        <strong id="kpiConflicts" class="kpi-value">0</strong>
+        <span id="kpiConflictsHint" class="kpi-hint">wszystko w normie</span>
+      </div>
+    </section>
+
+    <!-- Pasek narzędzi: pędzel zmian + filtry -->
+    <section class="toolbar no-print">
+      <div class="brush-bar" aria-label="Paleta zmian (tryb malowania)">
+        <span class="toolbar-label">Tryb malowania:</span>
+        <div id="brushPalette" class="brush-palette"></div>
+      </div>
+
+      <div class="filter-bar">
+        <label class="filter-label" for="roleFilter">Rola:</label>
+        <select id="roleFilter" class="select-sm">
+          <option value="all">Wszyscy</option>
+          <option value="kier">Kierownik</option>
+          <option value="mgr">Magister farmacji</option>
+          <option value="tech">Technik farm.</option>
+          <option value="pomoc">Pomoc / Stażysta</option>
+        </select>
+        <button id="toggleAlertsPanelBtn" class="btn btn-ghost btn-sm">
+          Lista alertów (<span id="alertCountBadge">0</span>)
+        </button>
+      </div>
+    </section>
+
+    <!-- Panel alertów (zwijany) -->
+    <section id="alertsPanel" class="alerts-panel hidden no-print" aria-label="Lista alertów">
+      <div class="alerts-header">
+        <h2>Wykryte problemy i naruszenia</h2>
+        <button id="closeAlertsPanelBtn" class="btn btn-icon" aria-label="Zamknij panel alertów">×</button>
+      </div>
+      <div id="alertsList" class="alerts-list"></div>
+    </section>
+
+    <!-- Główna tabela grafiku -->
+    <main class="schedule-wrapper">
+      <div class="print-only print-header">
+        <h2 id="printTitle">Grafik pracy apteki</h2>
+        <p id="printSubtitle"></p>
+      </div>
+      <div class="table-scroll">
+        <table id="scheduleTable" class="schedule-table">
+          <thead id="scheduleHead"></thead>
+          <tbody id="scheduleBody"></tbody>
+          <tfoot id="scheduleFoot"></tfoot>
+        </table>
+      </div>
+    </main>
+
+    <!-- Legenda -->
+    <footer class="legend-bar">
+      <div id="legendItems" class="legend-items"></div>
+      <div class="legend-tips no-print">
+        Kliknij komórkę, aby zmienić • Prawy przycisk usuwa zmianę • Wybierz pędzel powyżej, aby szybko wypełniać
+      </div>
+    </footer>
+  </div>
+
+  <!-- Popover wyboru zmiany -->
+  <div id="shiftPopover" class="popover hidden no-print" role="dialog" aria-label="Wybierz zmianę">
+    <div id="popoverHeader" class="popover-header"></div>
+    <div id="popoverOptions" class="popover-options"></div>
+    <button id="popoverClearBtn" class="popover-clear">Wyczyść komórkę</button>
+  </div>
+
+  <!-- Modal: Zarządzanie zespołem -->
+  <div id="teamModal" class="modal-overlay hidden no-print" role="dialog" aria-modal="true" aria-labelledby="teamModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="teamModalTitle">Zarządzanie zespołem apteki</h2>
+        <button class="btn btn-icon" data-close-modal="teamModal" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body">
+        <form id="employeeForm" class="employee-form">
+          <input type="hidden" id="empId" />
+          <div class="form-grid">
+            <label class="field">
+              <span>Imię i nazwisko</span>
+              <input type="text" id="empName" placeholder="np. Anna Kowalska" required />
+            </label>
+            <label class="field">
+              <span>Rola w aptece</span>
+              <select id="empRole">
+                <option value="kier">Kierownik apteki (uprawnienia mgr)</option>
+                <option value="mgr">Magister farmacji</option>
+                <option value="tech">Technik farmaceutyczny</option>
+                <option value="pomoc">Pomoc apteczna / Stażysta</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Wymiar etatu</span>
+              <select id="empFte">
+                <option value="1">1,0 (pełny etat)</option>
+                <option value="0.75">0,75 etatu</option>
+                <option value="0.5">0,5 (pół etatu)</option>
+                <option value="0.25">0,25 etatu</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Preferencja zmiany</span>
+              <select id="empPref">
+                <option value="any">Dowolna</option>
+                <option value="R">Preferuje rano</option>
+                <option value="P">Preferuje popołudnie</option>
+                <option value="noNight">Bez zmian nocnych</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" id="saveEmpBtn" class="btn btn-primary">Dodaj pracownika</button>
+            <button type="button" id="cancelEditEmpBtn" class="btn btn-ghost hidden">Anuluj edycję</button>
+          </div>
+        </form>
+
+        <div class="team-list-wrapper">
+          <table class="simple-table">
+            <thead>
+              <tr>
+                <th>Pracownik</th>
+                <th>Rola</th>
+                <th>Etat</th>
+                <th>Preferencja</th>
+                <th class="text-right">Akcje</th>
+              </tr>
+            </thead>
+            <tbody id="teamListBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Ustawienia -->
+  <div id="settingsModal" class="modal-overlay hidden no-print" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">Ustawienia apteki i zmian</h2>
+        <button class="btn btn-icon" data-close-modal="settingsModal" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h3>Zasady pracy apteki</h3>
+          <div class="form-grid">
+            <label class="field">
+              <span>Nazwa apteki (na wydruku)</span>
+              <input type="text" id="setPharmacyName" />
+            </label>
+            <label class="field">
+              <span>Min. pracowników na dzień roboczy</span>
+              <input type="number" id="setMinStaffWeekday" min="1" max="10" />
+            </label>
+            <label class="field">
+              <span>Min. magistrów na dzień otwarcia</span>
+              <input type="number" id="setMinPharmacists" min="0" max="5" />
+            </label>
+            <label class="field">
+              <span>Maks. dni pracy z rzędu</span>
+              <input type="number" id="setMaxConsecutiveDays" min="3" max="10" />
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="setOpenSaturday" />
+              <span>Apteka otwarta w soboty</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="setOpenSunday" />
+              <span>Apteka otwarta w niedziele</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="setCheckRest" />
+              <span>Sprawdzaj 11h odpoczynku dobowego</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>Definicje godzin zmian</h3>
+          <div id="shiftSettingsList" class="shift-settings-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="settingsModal">Anuluj</button>
+          <button type="button" id="saveSettingsBtn" class="btn btn-primary">Zapisz ustawienia</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toastContainer" class="toast-container no-print" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
