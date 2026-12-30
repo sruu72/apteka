@@ -256,6 +256,7 @@
       shifts: clone(DEFAULT_SHIFTS),
       settings: clone(DEFAULT_SETTINGS),
       schedules: {}, // { "YYYY-MM": { empId: { "1": "R", ... } } }
+      dayPrefs: {},  // { "YYYY-MM": { empId: { "1": { type, shift } } } }
     };
     return s;
   }
@@ -274,6 +275,7 @@
         shifts: mergedShifts,
         settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
         schedules: parsed.schedules || {},
+        dayPrefs: parsed.dayPrefs || {},
       };
     }
     return null;
@@ -430,6 +432,7 @@
     const baseNorm = workdays * 8;
     const mk = monthKey(year, month);
     const existingSchedule = state.schedules[mk] || {};
+    const dayPrefs = (state.dayPrefs && state.dayPrefs[mk]) || {};
 
     const days = [];
     for (let d = 1; d <= totalDays; d++) {
@@ -451,6 +454,7 @@
           settings: state.settings,
           days,
           existingSchedule,
+          dayPrefs,
           baseNorm,
         }),
       });
@@ -976,16 +980,20 @@
           const hasConflict = conflictCells.has(`${emp.id}:${d}`);
           if (hasConflict) classes.push("has-conflict");
 
-          const title = shift
+          const prefObj = getDayPref(emp.id, d);
+          const prefLabel = formatDayPref(prefObj);
+          const baseTitle = shift
             ? `${emp.name} • ${d} ${MONTH_NAMES[state.month]}: ${shift.name}${shift.editableTime ? ` (${shift.start}–${shift.end})` : ""}`
             : `${emp.name} • ${d} ${MONTH_NAMES[state.month]}: brak zmiany`;
+          const title = prefLabel ? `${baseTitle} • [${prefLabel}]` : baseTitle;
 
           const inner = shift
             ? `<span class="shift-badge" style="background:${shift.bg};color:${shift.color};">${shift.code}</span>`
             : "";
           const dot = hasConflict ? `<span class="conflict-dot"></span>` : "";
+          const prefDot = prefObj ? `<span class="pref-dot pref-${prefObj.type}"></span>` : "";
 
-          bodyHtml += `<td class="${classes.join(" ")}" data-emp="${emp.id}" data-day="${d}" title="${escapeHtml(title)}">${inner}${dot}</td>`;
+          bodyHtml += `<td class="${classes.join(" ")}" data-emp="${emp.id}" data-day="${d}" title="${escapeHtml(title)}">${inner}${prefDot}${dot}</td>`;
         }
 
         bodyHtml += `<td class="col-summary col-summary-first">${st.hours}</td>`;
@@ -1056,12 +1064,54 @@
 
   // ---------- Popover ----------
 
+  function getDayPref(empId, day) {
+    const mk = monthKey(state.year, state.month);
+    return state.dayPrefs?.[mk]?.[empId]?.[String(day)] || null;
+  }
+
+  function setDayPref(empId, day, value) {
+    if (!state.dayPrefs) state.dayPrefs = {};
+    const mk = monthKey(state.year, state.month);
+    if (!state.dayPrefs[mk]) state.dayPrefs[mk] = {};
+    if (!state.dayPrefs[mk][empId]) state.dayPrefs[mk][empId] = {};
+    if (!value) {
+      delete state.dayPrefs[mk][empId][String(day)];
+      return;
+    }
+    const [type, shift] = value.split(":");
+    state.dayPrefs[mk][empId][String(day)] = shift ? { type, shift } : { type };
+  }
+
+  function formatDayPref(pref) {
+    if (!pref) return "";
+    if (pref.type === "prefer") return `Preferuje ${pref.shift || ""}`.trim();
+    if (pref.type === "avoid") return "Preferuje wolne";
+    if (pref.type === "must_work") return "Musi mieć zmianę";
+    if (pref.type === "must_off") return "Musi mieć wolne";
+    return "";
+  }
+
   function openShiftPopover(anchorEl, empId, day) {
     const pop = $("shiftPopover");
     const emp = state.employees.find((e) => e.id === empId);
     if (!emp) return;
     popoverTarget = { empId, day };
     const current = getShiftCode(empId, day);
+    const currentPref = getDayPref(empId, day);
+    const prefSelect = $("popoverPrefSelect");
+    if (prefSelect) {
+      prefSelect.value = currentPref
+        ? currentPref.shift
+          ? `${currentPref.type}:${currentPref.shift}`
+          : currentPref.type
+        : "";
+      prefSelect.onchange = () => {
+        pushHistory();
+        setDayPref(empId, day, prefSelect.value);
+        saveState();
+        renderAll();
+      };
+    }
 
     $("popoverHeader").textContent = `${emp.name} — ${day} ${MONTH_NAMES[state.month]}`;
     const opts = $("popoverOptions");

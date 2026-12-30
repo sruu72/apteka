@@ -134,6 +134,18 @@
   <div id="shiftPopover" class="popover hidden no-print" role="dialog" aria-label="Wybierz zmianę">
     <div id="popoverHeader" class="popover-header"></div>
     <div id="popoverOptions" class="popover-options"></div>
+    <div class="popover-pref">
+      <label for="popoverPrefSelect">Preferencja / wymóg dnia:</label>
+      <select id="popoverPrefSelect">
+        <option value="">Brak</option>
+        <option value="prefer:R">Preferuje R (Rano)</option>
+        <option value="prefer:P">Preferuje P (Popołudnie)</option>
+        <option value="prefer:S">Preferuje S (Sobota)</option>
+        <option value="avoid">Preferuje wolne</option>
+        <option value="must_work">Musi mieć zmianę</option>
+        <option value="must_off">Musi mieć wolne</option>
+      </select>
+    </div>
     <button id="popoverClearBtn" class="popover-clear">Wyczyść komórkę</button>
   </div>
 

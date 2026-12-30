@@ -67,6 +67,7 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
     settings: dict[str, Any] = payload.get("settings") or {}
     days: list[dict[str, Any]] = payload.get("days") or []
     existing_schedule: dict[str, dict[str, str]] = payload.get("existingSchedule") or {}
+    day_prefs: dict[str, dict[str, dict[str, str]]] = payload.get("dayPrefs") or {}
     base_norm: float = float(payload.get("baseNorm") or 0)
 
     if not employees or not days:
@@ -235,6 +236,36 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                     short_s = model.NewIntVar(0, 1, f"short_{d}_{s}")
                     model.Add(sum(s_vars) + short_s >= 1)
                     objective_terms.append(short_s * 5000)
+
+    # Per-day employee preferences and requirements (must_work, must_off, prefer, avoid)
+    for e_idx, emp in enumerate(employees):
+        emp_prefs = day_prefs.get(emp["id"]) or {}
+        for d in day_nums:
+            pref_entry = emp_prefs.get(str(d))
+            if not isinstance(pref_entry, dict):
+                continue
+            p_type = pref_entry.get("type")
+            p_shift = pref_entry.get("shift")
+            day_work_vars = [
+                x[(e_idx, d, s)] for s in all_work_codes if (e_idx, d, s) in x
+            ]
+            if not day_work_vars:
+                continue
+
+            if p_type == "must_off":
+                for v in day_work_vars:
+                    model.Add(v == 0)
+            elif p_type == "must_work":
+                short_must = model.NewIntVar(0, 1, f"must_{e_idx}_{d}")
+                model.Add(sum(day_work_vars) + short_must >= 1)
+                objective_terms.append(short_must * 15000)
+            elif p_type == "avoid":
+                for v in day_work_vars:
+                    objective_terms.append(v * 250)
+            elif p_type == "prefer" and p_shift:
+                target_var = x.get((e_idx, d, p_shift))
+                if target_var is not None:
+                    objective_terms.append((1 - target_var) * 200)
 
     # Objective: minimize deviation from FTE monthly norm hours
     max_possible_hours = int(round(base_norm * 20)) + len(day_nums) * 120 + 100
