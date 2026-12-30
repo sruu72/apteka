@@ -376,6 +376,13 @@
   }
 
   function setShiftCode(empId, day, code) {
+    if (code === "S") {
+      const info = getDayInfo(state.year, state.month, day);
+      if (info.dow !== 6) {
+        showToast("Zmianę S (Sobota) można wstawić tylko w sobotę.", "error");
+        return false;
+      }
+    }
     const sched = getCurrentMonthSchedule(true);
     if (!sched[empId]) sched[empId] = {};
     if (!code) {
@@ -383,6 +390,7 @@
     } else {
       sched[empId][String(day)] = code;
     }
+    return true;
   }
 
   // ---------- Demo Seeding & Auto-Scheduler ----------
@@ -1097,9 +1105,13 @@
     if (!emp) return;
     popoverTarget = { empId, day };
     const current = getShiftCode(empId, day);
+    const dayInfo = getDayInfo(state.year, state.month, day);
+    const isSaturday = dayInfo.dow === 6;
     const currentPref = getDayPref(empId, day);
     const prefSelect = $("popoverPrefSelect");
     if (prefSelect) {
+      const optS = prefSelect.querySelector('option[value="prefer:S"]');
+      if (optS) optS.disabled = !isSaturday;
       prefSelect.value = currentPref
         ? currentPref.shift
           ? `${currentPref.type}:${currentPref.shift}`
@@ -1116,6 +1128,7 @@
     $("popoverHeader").textContent = `${emp.name} — ${day} ${MONTH_NAMES[state.month]}`;
     const opts = $("popoverOptions");
     opts.innerHTML = Object.values(state.shifts)
+      .filter((s) => s.code !== "S" || isSaturday)
       .map((s) => {
         const hrs = s.editableTime ? `${s.start}–${s.end}` : s.hours > 0 ? `${s.hours}h` : "0h";
         return `<button type="button" class="popover-opt ${current === s.code ? "selected" : ""}" data-code="${s.code}">
