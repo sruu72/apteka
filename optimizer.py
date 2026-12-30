@@ -69,11 +69,16 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
     existing_schedule: dict[str, dict[str, str]] = payload.get("existingSchedule") or {}
     day_prefs: dict[str, dict[str, dict[str, str]]] = payload.get("dayPrefs") or {}
     base_norm: float = float(payload.get("baseNorm") or 0)
+    minimize_changes: bool = bool(payload.get("minimizeChanges", False))
+    freeze_before_day: int = int(payload.get("freezeBeforeDay", 0) or 0)
 
     if not employees or not days:
         return {"schedule": {}, "status": "EMPTY", "solver": "ortools"}
 
     min_staff = max(1, int(settings.get("minStaffWeekday", 2) or 2))
+    max_staff_weekday = max(min_staff, int(settings.get("maxStaffWeekday", max(min_staff, len(employees))) or len(employees)))
+    min_staff_per_shift = max(0, int(settings.get("minStaffPerShift", 1) if settings.get("minStaffPerShift") is not None else 1))
+    max_staff_per_shift = max(max(1, min_staff_per_shift), int(settings.get("maxStaffPerShift", len(employees)) or len(employees)))
     min_pharm = max(0, int(settings.get("minPharmacists", 1) or 0))
     max_consec = max(3, int(settings.get("maxConsecutiveDays", 6) or 6))
     check_rest = bool(settings.get("checkRest", True))
@@ -81,7 +86,13 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
     model = cp_model.CpModel()
 
     # Work shifts per day type
-    weekday_shifts = [code for code in ("R", "P") if code in shifts]
+    configured_wd = settings.get("weekdayShifts")
+    if isinstance(configured_wd, list) and configured_wd:
+        weekday_shifts = [code for code in configured_wd if code in shifts]
+    else:
+        weekday_shifts = [code for code in ("R", "P") if code in shifts]
+    if not weekday_shifts:
+        weekday_shifts = [code for code in ("R", "P") if code in shifts]
     weekend_shifts = [code for code in ("S",) if code in shifts]
     all_work_codes = list(dict.fromkeys(weekday_shifts + weekend_shifts))
 
@@ -220,12 +231,13 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                 short_total = model.NewIntVar(0, min_staff, f"short_wd_{d}")
                 model.Add(sum(day_vars) + short_total >= min_staff)
                 objective_terms.append(short_total * 10000)
+                model.Add(sum(day_vars) <= max_staff_weekday)
             if min_pharm > 0 and pharm_vars:
                 target_pharm = min(min_pharm, len(pharm_vars))
                 short_pharm = model.NewIntVar(0, target_pharm, f"short_ph_wd_{d}")
                 model.Add(sum(pharm_vars) + short_pharm >= target_pharm)
                 objective_terms.append(short_pharm * 12000)
-            # Balance R and P shifts slightly: encourage at least 1 on each weekday shift
+            # Enforce min/max staff per shift on weekday shifts
             for s in weekday_shifts:
                 s_vars = [
                     x[(e_idx, d, s)]
@@ -233,9 +245,12 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                     if (e_idx, d, s) in x
                 ]
                 if s_vars:
-                    short_s = model.NewIntVar(0, 1, f"short_{d}_{s}")
-                    model.Add(sum(s_vars) + short_s >= 1)
-                    objective_terms.append(short_s * 5000)
+                    model.Add(sum(s_vars) <= max_staff_per_shift)
+                    if min_staff_per_shift > 0:
+                        target_s = min(min_staff_per_shift, len(s_vars))
+                        short_s = model.NewIntVar(0, target_s, f"short_{d}_{s}")
+                        model.Add(sum(s_vars) + short_s >= target_s)
+                        objective_terms.append(short_s * 5000)
 
     # Per-day employee preferences and requirements (must_work, must_off, prefer, avoid)
     for e_idx, emp in enumerate(employees):
@@ -266,6 +281,25 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                 target_var = x.get((e_idx, d, p_shift))
                 if target_var is not None:
                     objective_terms.append((1 - target_var) * 200)
+
+    # Minimize changes compared to existing schedule & freeze past days when in mid-month
+    if minimize_changes:
+        for e_idx, emp in enumerate(employees):
+            emp_sched = existing_schedule.get(emp["id"]) or {}
+            for d in day_nums:
+                cur = emp_sched.get(str(d))
+                if cur in ("U", "L"):
+                    continue
+                if freeze_before_day > 0 and d < freeze_before_day:
+                    # Freeze past days of the current month
+                    for s in all_work_codes:
+                        var = x.get((e_idx, d, s))
+                        if var is not None:
+                            model.Add(var == (1 if cur == s else 0))
+                elif cur in all_work_codes:
+                    var = x.get((e_idx, d, cur))
+                    if var is not None:
+                        objective_terms.append((1 - var) * 800)
 
     # Objective: minimize deviation from FTE monthly norm hours
     max_possible_hours = int(round(base_norm * 20)) + len(day_nums) * 120 + 100
@@ -328,8 +362,10 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("Nie udało się znaleźć rozwiązania w OR-Tools.")
 
     result_schedule: dict[str, dict[str, str]] = {}
+    changed_cells = 0
     for e_idx, emp in enumerate(employees):
         emp_id = emp["id"]
+        prev_emp_sched = existing_schedule.get(emp_id) or {}
         out: dict[str, str] = dict(preserved[emp_id])
         for d in day_nums:
             d_str = str(d)
@@ -340,10 +376,13 @@ def optimize_schedule(payload: dict[str, Any]) -> dict[str, Any]:
                 if var is not None and solver.Value(var) == 1:
                     out[d_str] = s
                     break
+            if prev_emp_sched.get(d_str) != out.get(d_str):
+                changed_cells += 1
         result_schedule[emp_id] = out
 
     return {
         "schedule": result_schedule,
         "status": "OPTIMAL" if status == cp_model.OPTIMAL else "FEASIBLE",
         "solver": "ortools",
+        "changedCells": changed_cells,
     }

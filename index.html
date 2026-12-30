@@ -32,6 +32,7 @@
 
         <button id="undoBtn" class="btn btn-ghost" title="Cofnij ostatnią zmianę (Ctrl+Z)" disabled>↶ Cofnij</button>
         <button id="teamBtn" class="btn btn-secondary">Zespół</button>
+        <button id="statsBtn" class="btn btn-secondary">Statystyki</button>
         <button id="settingsBtn" class="btn btn-secondary">Ustawienia</button>
         <div class="dropdown">
           <button id="exportMenuBtn" class="btn btn-secondary">Eksport / Plik ▾</button>
@@ -46,6 +47,8 @@
             <button id="resetDemoBtn" class="dropdown-item">Przywróć dane przykładowe</button>
           </div>
         </div>
+        <button id="lockMonthBtn" class="btn btn-secondary" title="Zablokuj lub odblokuj edycję bieżącego miesiąca">🔓 Odblokowany</button>
+        <button id="reoptimizeBtn" class="btn btn-secondary" title="Przegeneruj grafik z minimalną liczbą zmian">↻ Przegeneruj</button>
         <button id="autoFillBtn" class="btn btn-primary">✦ Auto-grafik</button>
         <input id="importFileInput" type="file" accept="application/json" class="hidden" />
       </div>
@@ -233,7 +236,19 @@
             </label>
             <label class="field">
               <span>Min. pracowników na dzień roboczy</span>
-              <input type="number" id="setMinStaffWeekday" min="1" max="10" />
+              <input type="number" id="setMinStaffWeekday" min="1" max="20" />
+            </label>
+            <label class="field">
+              <span>Maks. pracowników na dzień roboczy</span>
+              <input type="number" id="setMaxStaffWeekday" min="1" max="30" />
+            </label>
+            <label class="field">
+              <span>Min. pracowników na zmianę</span>
+              <input type="number" id="setMinStaffPerShift" min="0" max="20" />
+            </label>
+            <label class="field">
+              <span>Maks. pracowników na zmianę</span>
+              <input type="number" id="setMaxStaffPerShift" min="1" max="30" />
             </label>
             <label class="field">
               <span>Min. magistrów na dzień otwarcia</span>
@@ -243,6 +258,13 @@
               <span>Maks. dni pracy z rzędu</span>
               <input type="number" id="setMaxConsecutiveDays" min="3" max="10" />
             </label>
+          </div>
+          <div class="checkbox-row">
+            <span style="font-size:12px;font-weight:600;color:#475569;margin-right:6px;">Aktywne zmiany w dni robocze:</span>
+            <label class="checkbox-label"><input type="checkbox" id="setShiftActiveR" /><span>R (Rano)</span></label>
+            <label class="checkbox-label"><input type="checkbox" id="setShiftActiveP" /><span>P (Popołudnie)</span></label>
+            <label class="checkbox-label"><input type="checkbox" id="setShiftActiveC" /><span>C (Cały dzień)</span></label>
+            <label class="checkbox-label"><input type="checkbox" id="setShiftActiveN" /><span>N (Dyżur nocny)</span></label>
           </div>
           <div class="checkbox-row">
             <label class="checkbox-label">
@@ -268,6 +290,40 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="settingsModal">Anuluj</button>
           <button type="button" id="saveSettingsBtn" class="btn btn-primary">Zapisz ustawienia</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Statystyki -->
+  <div id="statsModal" class="modal-overlay hidden no-print" role="dialog" aria-modal="true" aria-labelledby="statsModalTitle">
+    <div class="modal modal-xl">
+      <div class="modal-header">
+        <h2 id="statsModalTitle">Statystyki grafiku</h2>
+        <button class="btn-close" data-close-modal="statsModal" aria-label="Zamknij">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="statsTeamSummary" class="stats-summary-grid"></div>
+        <div class="stats-table-wrap">
+          <table class="stats-table">
+            <thead>
+              <tr>
+                <th>Pracownik</th>
+                <th>Etat</th>
+                <th>Godziny / Norma</th>
+                <th>R</th>
+                <th>P</th>
+                <th>C</th>
+                <th>S (sob.)</th>
+                <th>N</th>
+                <th>Urlop (U)</th>
+                <th>L4 (L)</th>
+                <th>Wolne dni</th>
+                <th>Rozkład zmian</th>
+              </tr>
+            </thead>
+            <tbody id="statsTableBody"></tbody>
+          </table>
         </div>
       </div>
     </div>

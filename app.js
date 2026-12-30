@@ -54,6 +54,10 @@
     openSaturday: true,
     openSunday: false,
     minStaffWeekday: 2,
+    maxStaffWeekday: 6,
+    minStaffPerShift: 1,
+    maxStaffPerShift: 4,
+    weekdayShifts: ["R", "P"],
     minPharmacists: 1,
     maxConsecutiveDays: 6,
     checkRest: true,
@@ -257,6 +261,7 @@
       settings: clone(DEFAULT_SETTINGS),
       schedules: {}, // { "YYYY-MM": { empId: { "1": "R", ... } } }
       dayPrefs: {},  // { "YYYY-MM": { empId: { "1": { type, shift } } } }
+      lockedMonths: {}, // { "YYYY-MM": true }
     };
     return s;
   }
@@ -276,6 +281,7 @@
         settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
         schedules: parsed.schedules || {},
         dayPrefs: parsed.dayPrefs || {},
+        lockedMonths: parsed.lockedMonths || {},
       };
     }
     return null;
@@ -354,6 +360,7 @@
     state = historyStack.pop();
     saveState();
     updateUndoButton();
+    updateLockButton();
     renderAll();
     showToast("Cofnięto ostatnią zmianę");
   }
@@ -375,7 +382,32 @@
     return (sched[empId] && sched[empId][String(day)]) || "";
   }
 
+  function isMonthLocked(year = state.year, month = state.month) {
+    return Boolean(state.lockedMonths?.[monthKey(year, month)]);
+  }
+
+  function setMonthLocked(locked, year = state.year, month = state.month) {
+    if (!state.lockedMonths) state.lockedMonths = {};
+    const mk = monthKey(year, month);
+    if (locked) state.lockedMonths[mk] = true;
+    else delete state.lockedMonths[mk];
+    updateLockButton();
+  }
+
+  function updateLockButton() {
+    const btn = $("lockMonthBtn");
+    if (!btn) return;
+    const locked = isMonthLocked();
+    btn.textContent = locked ? "🔒 Zablokowany" : "🔓 Odblokowany";
+    btn.classList.toggle("btn-primary", locked);
+    btn.classList.toggle("btn-secondary", !locked);
+  }
+
   function setShiftCode(empId, day, code) {
+    if (isMonthLocked() && code !== "U" && code !== "L") {
+      showToast("Grafik jest zablokowany (możesz wpisać tylko U/L lub odblokować miesiąc).", "error");
+      return false;
+    }
     if (code === "S") {
       const info = getDayInfo(state.year, state.month, day);
       if (info.dow !== 6) {
@@ -428,7 +460,7 @@
     return count;
   }
 
-  async function optimizeWithORTools(year, month) {
+  async function optimizeWithORTools(year, month, opts = {}) {
     const emps = state.employees;
     if (emps.length === 0) {
       showToast("Dodaj najpierw pracowników do zespołu.", "error");
@@ -441,6 +473,9 @@
     const mk = monthKey(year, month);
     const existingSchedule = state.schedules[mk] || {};
     const dayPrefs = (state.dayPrefs && state.dayPrefs[mk]) || {};
+    const now = new Date();
+    const isCurrentMonth = now.getFullYear() === year && now.getMonth() === month;
+    const freezeBeforeDay = opts.minimizeChanges && isCurrentMonth ? now.getDate() : 0;
 
     const days = [];
     for (let d = 1; d <= totalDays; d++) {
@@ -448,9 +483,9 @@
       days.push({ day: info.day, dow: info.dow, isOpen: info.isOpen });
     }
 
-    const btn = $("autoFillBtn");
-    const prevDisabled = btn.disabled;
-    btn.disabled = true;
+    const btn = opts.minimizeChanges ? $("reoptimizeBtn") : $("autoFillBtn");
+    const prevDisabled = btn ? btn.disabled : false;
+    if (btn) btn.disabled = true;
 
     try {
       const res = await fetch("/api/optimize", {
@@ -464,6 +499,8 @@
           existingSchedule,
           dayPrefs,
           baseNorm,
+          minimizeChanges: Boolean(opts.minimizeChanges),
+          freezeBeforeDay,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -471,16 +508,23 @@
         throw new Error(data.error || `Błąd serwera (${res.status})`);
       }
       state.schedules[mk] = data.schedule || {};
+      setMonthLocked(true, year, month);
       saveState();
       renderAll();
       const label = data.status === "OPTIMAL" ? "optymalny" : "dopuszczalny";
-      showToast(`Wygenerowano grafik (OR-Tools, wynik ${label})`);
+      if (opts.minimizeChanges) {
+        const changed = typeof data.changedCells === "number" ? data.changedCells : "?";
+        showToast(`Przegenerowano grafik (OR-Tools, zmian: ${changed}) — zablokowano.`);
+      } else {
+        showToast(`Wygenerowano grafik (OR-Tools, wynik ${label}) — zablokowano.`);
+      }
     } catch (err) {
       console.warn("OR-Tools niedostępny, używam lokalnego generatora:", err);
       showToast(`${err.message} — użyto lokalnego generatora.`, "error");
       runAutoScheduler(year, month, { silent: true });
+      setMonthLocked(true, year, month);
     } finally {
-      btn.disabled = prevDisabled;
+      if (btn) btn.disabled = prevDisabled;
     }
   }
 
@@ -862,6 +906,7 @@
   }
 
   function renderAll() {
+    updateLockButton();
     const { year, month } = state;
     const analysis = analyzeMonth(year, month);
 
@@ -1171,6 +1216,136 @@
 
   // ---------- Modals: Team ----------
 
+  function openStatsModal() {
+    const totalDays = daysInMonth(state.year, state.month);
+    const workdays = getMonthlyWorkdays(state.year, state.month);
+    const baseNorm = workdays * 8;
+
+    $("statsModalTitle").textContent = `Statystyki grafiku — ${MONTH_NAMES[state.month]} ${state.year}`;
+
+    const totals = {
+      hours: 0,
+      target: 0,
+      R: 0,
+      P: 0,
+      C: 0,
+      S: 0,
+      N: 0,
+      U: 0,
+      L: 0,
+      freeDays: 0,
+    };
+
+    const rCounts = [];
+    const pCounts = [];
+    const sCounts = [];
+
+    const rows = state.employees.map((emp) => {
+      const fte = Number(emp.fte) || 1;
+      const target = baseNorm * fte;
+      let hours = 0;
+      const counts = { R: 0, P: 0, C: 0, S: 0, N: 0, U: 0, L: 0, W: 0 };
+      let freeDays = 0;
+
+      for (let d = 1; d <= totalDays; d++) {
+        const code = getShiftCode(emp.id, d);
+        if (!code) {
+          freeDays++;
+          continue;
+        }
+        if (counts[code] !== undefined) counts[code]++;
+        if (code === "W") freeDays++;
+        const shift = state.shifts[code];
+        if (shift && shift.countsAsWorkHours) {
+          hours += calcShiftHours(shift);
+        }
+      }
+
+      totals.hours += hours;
+      totals.target += target;
+      totals.R += counts.R;
+      totals.P += counts.P;
+      totals.C += counts.C;
+      totals.S += counts.S;
+      totals.N += counts.N;
+      totals.U += counts.U;
+      totals.L += counts.L;
+      totals.freeDays += freeDays;
+
+      rCounts.push(counts.R);
+      pCounts.push(counts.P);
+      sCounts.push(counts.S);
+
+      const diff = Math.round((hours - target) * 10) / 10;
+      const diffText = diff === 0 ? "0" : diff > 0 ? `+${diff}` : `${diff}`;
+      const diffClass = diff > 0 ? "diff-pos" : diff < 0 ? "diff-neg" : "diff-zero";
+
+      const segTotal = counts.R + counts.P + counts.C + counts.S + counts.N + counts.U + counts.L || 1;
+      const seg = (val, color, label) =>
+        val > 0
+          ? `<span class="stats-bar-seg" style="width:${(val / segTotal) * 100}%;background:${color};" title="${label}: ${val}"></span>`
+          : "";
+
+      return `<tr>
+        <td><strong>${escapeHtml(emp.name)}</strong><span class="stats-emp-role">${ROLE_LABELS[emp.role] || emp.role}</span></td>
+        <td>${fte}</td>
+        <td>${Math.round(hours * 10) / 10} / ${Math.round(target * 10) / 10} h <span class="${diffClass}">(${diffText})</span></td>
+        <td>${counts.R}</td>
+        <td>${counts.P}</td>
+        <td>${counts.C}</td>
+        <td>${counts.S}</td>
+        <td>${counts.N}</td>
+        <td>${counts.U}</td>
+        <td>${counts.L}</td>
+        <td>${freeDays}</td>
+        <td>
+          <div class="stats-bar">
+            ${seg(counts.R, "#22c55e", "Rano")}
+            ${seg(counts.P, "#3b82f6", "Popołudnie")}
+            ${seg(counts.C, "#f59e0b", "Cały dzień")}
+            ${seg(counts.S, "#8b5cf6", "Sobota")}
+            ${seg(counts.N, "#334155", "Noc")}
+            ${seg(counts.U, "#ec4899", "Urlop")}
+            ${seg(counts.L, "#ef4444", "L4")}
+          </div>
+        </td>
+      </tr>`;
+    });
+
+    const spread = (arr) => (arr.length ? Math.max(...arr) - Math.min(...arr) : 0);
+
+    $("statsTeamSummary").innerHTML = `
+      <div class="stats-card">
+        <span class="stats-card-label">Godziny załogi</span>
+        <strong class="stats-card-value">${Math.round(totals.hours * 10) / 10} h</strong>
+        <span class="stats-card-sub">norma łącznie: ${Math.round(totals.target * 10) / 10} h</span>
+      </div>
+      <div class="stats-card">
+        <span class="stats-card-label">Zmiany R / P</span>
+        <strong class="stats-card-value">${totals.R} / ${totals.P}</strong>
+        <span class="stats-card-sub">różnica max−min: R=${spread(rCounts)}, P=${spread(pCounts)}</span>
+      </div>
+      <div class="stats-card">
+        <span class="stats-card-label">Soboty (S)</span>
+        <strong class="stats-card-value">${totals.S}</strong>
+        <span class="stats-card-sub">różnica max−min: ${spread(sCounts)}</span>
+      </div>
+      <div class="stats-card">
+        <span class="stats-card-label">Urlopy / L4</span>
+        <strong class="stats-card-value">${totals.U} / ${totals.L}</strong>
+        <span class="stats-card-sub">dni nieobecności w miesiącu</span>
+      </div>
+      <div class="stats-card">
+        <span class="stats-card-label">Łącznie dni wolnych</span>
+        <strong class="stats-card-value">${totals.freeDays}</strong>
+        <span class="stats-card-sub">W + nieprzypisane dni</span>
+      </div>
+    `;
+
+    $("statsTableBody").innerHTML = rows.join("");
+    $("statsModal").classList.remove("hidden");
+  }
+
   function openTeamModal() {
     renderTeamList();
     resetEmployeeForm();
@@ -1250,11 +1425,19 @@
     const s = state.settings;
     $("setPharmacyName").value = s.pharmacyName;
     $("setMinStaffWeekday").value = s.minStaffWeekday;
+    $("setMaxStaffWeekday").value = s.maxStaffWeekday ?? DEFAULT_SETTINGS.maxStaffWeekday;
+    $("setMinStaffPerShift").value = s.minStaffPerShift ?? DEFAULT_SETTINGS.minStaffPerShift;
+    $("setMaxStaffPerShift").value = s.maxStaffPerShift ?? DEFAULT_SETTINGS.maxStaffPerShift;
     $("setMinPharmacists").value = s.minPharmacists;
     $("setMaxConsecutiveDays").value = s.maxConsecutiveDays;
     $("setOpenSaturday").checked = s.openSaturday;
     $("setOpenSunday").checked = s.openSunday;
     $("setCheckRest").checked = s.checkRest;
+    const activeWd = Array.isArray(s.weekdayShifts) && s.weekdayShifts.length ? s.weekdayShifts : DEFAULT_SETTINGS.weekdayShifts;
+    ["R", "P", "C", "N"].forEach((code) => {
+      const el = $(`setShiftActive${code}`);
+      if (el) el.checked = activeWd.includes(code);
+    });
 
     const container = $("shiftSettingsList");
     container.innerHTML = Object.values(state.shifts)
@@ -1280,6 +1463,17 @@
     pushHistory();
     state.settings.pharmacyName = $("setPharmacyName").value.trim() || DEFAULT_SETTINGS.pharmacyName;
     state.settings.minStaffWeekday = Math.max(1, Number($("setMinStaffWeekday").value) || 2);
+    state.settings.maxStaffWeekday = Math.max(
+      state.settings.minStaffWeekday,
+      Number($("setMaxStaffWeekday").value) || DEFAULT_SETTINGS.maxStaffWeekday
+    );
+    state.settings.minStaffPerShift = Math.max(0, Number($("setMinStaffPerShift").value) || 0);
+    state.settings.maxStaffPerShift = Math.max(
+      Math.max(1, state.settings.minStaffPerShift),
+      Number($("setMaxStaffPerShift").value) || DEFAULT_SETTINGS.maxStaffPerShift
+    );
+    const chosenShifts = ["R", "P", "C", "N"].filter((code) => $(`setShiftActive${code}`)?.checked);
+    state.settings.weekdayShifts = chosenShifts.length ? chosenShifts : ["R", "P"];
     state.settings.minPharmacists = Math.max(0, Number($("setMinPharmacists").value) || 1);
     state.settings.maxConsecutiveDays = Math.max(3, Number($("setMaxConsecutiveDays").value) || 6);
     state.settings.openSaturday = $("setOpenSaturday").checked;
@@ -1429,12 +1623,25 @@
 
     $("undoBtn").addEventListener("click", undo);
 
+    $("lockMonthBtn").addEventListener("click", () => {
+      const next = !isMonthLocked();
+      setMonthLocked(next);
+      saveState();
+      showToast(next ? "Grafik na ten miesiąc został zablokowany." : "Grafik na ten miesiąc został odblokowany.");
+    });
+
+    $("reoptimizeBtn").addEventListener("click", () => {
+      pushHistory();
+      optimizeWithORTools(state.year, state.month, { minimizeChanges: true });
+    });
+
     $("autoFillBtn").addEventListener("click", () => {
       pushHistory();
-      optimizeWithORTools(state.year, state.month);
+      optimizeWithORTools(state.year, state.month, { minimizeChanges: false });
     });
 
     $("teamBtn").addEventListener("click", openTeamModal);
+    $("statsBtn").addEventListener("click", openStatsModal);
     $("settingsBtn").addEventListener("click", openSettingsModal);
     $("saveSettingsBtn").addEventListener("click", saveSettings);
 
@@ -1595,6 +1802,7 @@
     state = await loadState();
     bindEvents();
     updateUndoButton();
+    updateLockButton();
     renderAll();
   }
   init();
